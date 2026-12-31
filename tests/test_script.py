@@ -25,6 +25,7 @@ import logging
 import os
 import tempfile
 import unittest
+import uuid
 from concurrent.futures import Future
 from unittest.mock import MagicMock, patch
 
@@ -55,6 +56,21 @@ class SetLogLevelTestCase(unittest.TestCase):
         # Dict input from daf_butler cli log_level_option
         script._set_log_level({None: "INFO"})
         self.assertEqual(log.level, logging.INFO)
+
+
+class LimitTestCase(unittest.TestCase):
+    @patch("lsst.rucio.register.script._get_rucio_interface", return_value=(MagicMock(), MagicMock()))
+    @patch("lsst.rucio.register.script.QueryDatasets")
+    def test_no_limit_by_default(self, mock_query, mock_get_ri):
+        """All datasets are registered unless a limit is given."""
+        mock_query.return_value.getDatasets.return_value = []
+        options = ["--repo", "repo", "--rucio-dataset", "Dataset/a", "--collections", "run"]
+        for command in (["data-products", "--dataset-type", "raw"], ["raws", "raw"]):
+            for limit, expected in ([], 0), (["--limit", "5"], 5):
+                with self.subTest(command=command[0], limit=limit):
+                    result = CliRunner().invoke(script.main, [*command, *options, *limit])
+                    self.assertEqual(result.exit_code, 0, msg=result.output)
+                    self.assertEqual(mock_query.call_args.kwargs["limit"], expected)
 
 
 class ChunksTestCase(unittest.TestCase):
@@ -367,7 +383,30 @@ class AutoRegisterTestCase(lsst.utils.tests.TestCase):
                 self.out_dir,
             ],
         )
-        self.assertEqual(result.exit_code, 0, msg=result.output)
+        self.assertEqual(result.exit_code, 1, msg=result.output)
+        self.assertIn("could not look for datasets in 1 Butler query(s)", result.output)
+
+        # The summary of the collection cannot be read.
+        mock_butler.query_datasets.side_effect = None
+        mock_butler.collections.get_info.side_effect = Exception("Connection error")
+        result = runner.invoke(
+            script.main,
+            [
+                "auto-register",
+                "--repo",
+                self.repo,
+                "--root-chain",
+                "HSC/runs/*",
+                "--start-date",
+                "2023-01-01",
+                "--cutoff-date",
+                "2023-04-01",
+                "--dry-run",
+                "--out-dir",
+                self.out_dir,
+            ],
+        )
+        self.assertEqual(result.exit_code, 1, msg=result.output)
 
     @patch("lsst.rucio.register.script.ProcessPoolExecutor", DummyExecutor)
     @patch("lsst.rucio.register.script._get_rucio_interface")
@@ -776,6 +815,29 @@ class AutoRegisterTestCase(lsst.utils.tests.TestCase):
 
         self.assertEqual(result.exit_code, 0, msg=result.output)
         mock_butler.get_many_datasets.assert_called_once_with(["019ee079-b7e4-700d-a0bf-03412ae4fe0a"])
+
+    @patch("lsst.rucio.register.script._get_rucio_interface")
+    def test_dataset_list_missing_uuid(self, mock_get_ri):
+        """The command fails if a UUID in the list is not in the repository."""
+        mock_ri = MagicMock()
+        mock_ri.register_as_replicas.return_value = 1
+        mock_butler = MagicMock()
+        mock_get_ri.return_value = (mock_ri, mock_butler)
+        ids = ["019ee079-b7e4-700d-a0bf-03412ae4fe0a", "019ee079-b7e4-700d-a0bf-03412ae4fe0b"]
+        uuid_file = os.path.join(self.tmp_dir.name, "uuids.txt")
+        with open(uuid_file, "w") as f:
+            f.write("# Dataset/a 2\n" + "\n".join(ids) + "\n")
+        ref = MagicMock()
+        ref.id = uuid.UUID(ids[0])
+        mock_butler.get_many_datasets.return_value = [ref]
+
+        arguments = ["dataset-list", "--repo", self.repo, "--uuidlist", uuid_file]
+        result = CliRunner().invoke(script.main, arguments)
+
+        self.assertEqual(result.exit_code, 1, msg=result.output)
+        self.assertIn("1 of 2 dataset(s)", result.output)
+        # The dataset that exists is registered nevertheless.
+        mock_ri.register_as_replicas.assert_called_once_with("Dataset/a", [ref])
 
     @patch("lsst.rucio.register.script.RucioInterface")
     @patch("lsst.rucio.register.script.Butler")
