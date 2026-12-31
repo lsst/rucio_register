@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from typing import Any
 
@@ -543,6 +544,9 @@ def dataset_list(**kwargs: Any) -> None:
         raise click.UsageError("Butler instance is None. Please check the repository path.")
 
     dataset_refs = butler.get_many_datasets(uuids)
+    missing = {str(uuid.UUID(u)) for u in uuids} - {str(ref.id) for ref in dataset_refs}
+    if missing:
+        logger.error("Dataset UUIDs that are not in %s: %s", repo, sorted(missing))
 
     stats = {}
     _register(
@@ -559,6 +563,10 @@ def dataset_list(**kwargs: Any) -> None:
     )
     if stats.get("failed", 0) > 0:
         raise click.ClickException(f"Failed to register {stats['failed']} dataset(s) to {rucio_dataset}.")
+    if missing:
+        raise click.ClickException(
+            f"{len(missing)} of {len(uuids)} dataset(s) in {uuidlist} are not in {repo}."
+        )
     logger.info(f"Successfully registered {len(dataset_refs)} datasets from {uuidlist} to {rucio_dataset}")
 
 

@@ -25,6 +25,7 @@ import logging
 import os
 import tempfile
 import unittest
+import uuid
 from concurrent.futures import Future
 from unittest.mock import MagicMock, patch
 
@@ -814,6 +815,29 @@ class AutoRegisterTestCase(lsst.utils.tests.TestCase):
 
         self.assertEqual(result.exit_code, 0, msg=result.output)
         mock_butler.get_many_datasets.assert_called_once_with(["019ee079-b7e4-700d-a0bf-03412ae4fe0a"])
+
+    @patch("lsst.rucio.register.script._get_rucio_interface")
+    def test_dataset_list_missing_uuid(self, mock_get_ri):
+        """The command fails if a UUID in the list is not in the repository."""
+        mock_ri = MagicMock()
+        mock_ri.register_as_replicas.return_value = 1
+        mock_butler = MagicMock()
+        mock_get_ri.return_value = (mock_ri, mock_butler)
+        ids = ["019ee079-b7e4-700d-a0bf-03412ae4fe0a", "019ee079-b7e4-700d-a0bf-03412ae4fe0b"]
+        uuid_file = os.path.join(self.tmp_dir.name, "uuids.txt")
+        with open(uuid_file, "w") as f:
+            f.write("# Dataset/a 2\n" + "\n".join(ids) + "\n")
+        ref = MagicMock()
+        ref.id = uuid.UUID(ids[0])
+        mock_butler.get_many_datasets.return_value = [ref]
+
+        arguments = ["dataset-list", "--repo", self.repo, "--uuidlist", uuid_file]
+        result = CliRunner().invoke(script.main, arguments)
+
+        self.assertEqual(result.exit_code, 1, msg=result.output)
+        self.assertIn("1 of 2 dataset(s)", result.output)
+        # The dataset that exists is registered nevertheless.
+        mock_ri.register_as_replicas.assert_called_once_with("Dataset/a", [ref])
 
     @patch("lsst.rucio.register.script.RucioInterface")
     @patch("lsst.rucio.register.script.Butler")
