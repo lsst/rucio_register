@@ -836,7 +836,11 @@ def _load_curated_dataset_types(transfer_list: str) -> set[str]:
     return curated_types
 
 
-def _query_butler_task(repo: str, task: dict[str, Any]) -> tuple[dict[str, Any], list[Any]]:
+def _query_butler_task(repo: str, task: dict[str, Any]) -> tuple[dict[str, Any], list[Any] | None]:
+    """Query the butler for the datasets of one task.
+
+    The list of datasets is `None` if the query failed.
+    """
     collection = task["collection"]
     dataset_type = task["dataset_type"]
     where = task["where"]
@@ -858,12 +862,12 @@ def _query_butler_task(repo: str, task: dict[str, Any]) -> tuple[dict[str, Any],
             explain=False,
         )
         return task, list(raw_res)
-    except _exceptions.EmptyQueryResultError as e:
+    except (_exceptions.EmptyQueryResultError, _exceptions.MissingDatasetTypeError) as e:
         logger.debug("Empty query result for task %s: %s", task, e)
         return task, []
     except Exception as e:
         logger.exception("Exception during Butler query task: %s", e)
-        return task, []
+        return task, None
 
 
 def _format_query_timestamp(date_str: str) -> str:
@@ -1065,6 +1069,7 @@ def auto_register(**kwargs: Any) -> None:
 
     # Aggregate at end to avoid thread race conditions
     global_stats = {"registered": 0, "failed": 0, "failures": []}
+    failed_queries = []
     logger.info("Auto-register processing started at %.3f seconds", start_time)
 
     # Calculate covered quarters
@@ -1131,7 +1136,10 @@ def auto_register(**kwargs: Any) -> None:
                 dataset_types = list(curated_types)
         except Exception as e:
             logger.warning("Failed to query get_info for collection '%s': %s", collection, e)
-            dataset_types = list(curated_types) if curated_types is not None else []
+            if curated_types is not None:
+                dataset_types = list(curated_types)
+            else:
+                failed_queries.append(f"dataset types of {collection}")
 
         dataset_types = _limit_dataset_types(dataset_types, max_dataset_types)
         logger.info(f"Collection '{collection}' has {len(dataset_types)} dataset types to process")
@@ -1182,7 +1190,9 @@ def auto_register(**kwargs: Any) -> None:
                 futures = {executor.submit(_query_butler_task, repo, task): task for task in tasks}
                 for future in as_completed(futures):
                     t, refs = future.result()
-                    if refs:
+                    if refs is None:
+                        failed_queries.append(f"{t['dataset_type']} in {collection} where {where_expr}")
+                    elif refs:
                         results_by_type[t["dataset_type"]] = refs
 
             query_results = [
@@ -1268,8 +1278,14 @@ def auto_register(**kwargs: Any) -> None:
     logger.info("Auto-register processing completed in %.3f seconds", elapsed_time)
     logger.info(
         f"Auto-register total summary - registered: {global_stats['registered']}, "
-        f"failed: {global_stats['failed']}"
+        f"failed: {global_stats['failed']}, failed queries: {len(failed_queries)}"
     )
+    errors = []
     if global_stats["failed"] > 0:
         logger.error(f"Auto-register failed dataset UUIDs: {global_stats['failures']}")
-        raise click.ClickException(f"Auto-register failed to register {global_stats['failed']} dataset(s).")
+        errors.append(f"failed to register {global_stats['failed']} dataset(s)")
+    if failed_queries:
+        logger.error("Auto-register failed queries: %s", failed_queries)
+        errors.append(f"could not look for datasets in {len(failed_queries)} Butler query(s)")
+    if errors:
+        raise click.ClickException(f"Auto-register {' and '.join(errors)}.")

@@ -367,7 +367,30 @@ class AutoRegisterTestCase(lsst.utils.tests.TestCase):
                 self.out_dir,
             ],
         )
-        self.assertEqual(result.exit_code, 0, msg=result.output)
+        self.assertEqual(result.exit_code, 1, msg=result.output)
+        self.assertIn("could not look for datasets in 1 Butler query(s)", result.output)
+
+        # The summary of the collection cannot be read.
+        mock_butler.query_datasets.side_effect = None
+        mock_butler.collections.get_info.side_effect = Exception("Connection error")
+        result = runner.invoke(
+            script.main,
+            [
+                "auto-register",
+                "--repo",
+                self.repo,
+                "--root-chain",
+                "HSC/runs/*",
+                "--start-date",
+                "2023-01-01",
+                "--cutoff-date",
+                "2023-04-01",
+                "--dry-run",
+                "--out-dir",
+                self.out_dir,
+            ],
+        )
+        self.assertEqual(result.exit_code, 1, msg=result.output)
 
     @patch("lsst.rucio.register.script.ProcessPoolExecutor", DummyExecutor)
     @patch("lsst.rucio.register.script._get_rucio_interface")
