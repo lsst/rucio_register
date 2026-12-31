@@ -402,7 +402,7 @@ def main():
 )
 @log_level_option()
 @options_file_option()
-@query_datasets_options(repo=False, showUri=True, useArguments=False)
+@query_datasets_options(repo=False, showUri=True, useArguments=False, default_limit=0)
 def data_products(**kwargs: Any) -> None:
     log_level = kwargs.get("log_level", None)
     _set_log_level(log_level)
@@ -574,7 +574,7 @@ def dataset_list(**kwargs: Any) -> None:
 )
 @log_level_option()
 @options_file_option()
-@query_datasets_options(repo=False, showUri=True)
+@query_datasets_options(repo=False, showUri=True, default_limit=0)
 def raws(**kwargs: Any) -> None:
     log_level = kwargs.get("log_level", None)
     _set_log_level(log_level)

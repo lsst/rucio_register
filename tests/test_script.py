@@ -57,6 +57,21 @@ class SetLogLevelTestCase(unittest.TestCase):
         self.assertEqual(log.level, logging.INFO)
 
 
+class LimitTestCase(unittest.TestCase):
+    @patch("lsst.rucio.register.script._get_rucio_interface", return_value=(MagicMock(), MagicMock()))
+    @patch("lsst.rucio.register.script.QueryDatasets")
+    def test_no_limit_by_default(self, mock_query, mock_get_ri):
+        """All datasets are registered unless a limit is given."""
+        mock_query.return_value.getDatasets.return_value = []
+        options = ["--repo", "repo", "--rucio-dataset", "Dataset/a", "--collections", "run"]
+        for command in (["data-products", "--dataset-type", "raw"], ["raws", "raw"]):
+            for limit, expected in ([], 0), (["--limit", "5"], 5):
+                with self.subTest(command=command[0], limit=limit):
+                    result = CliRunner().invoke(script.main, [*command, *options, *limit])
+                    self.assertEqual(result.exit_code, 0, msg=result.output)
+                    self.assertEqual(mock_query.call_args.kwargs["limit"], expected)
+
+
 class ChunksTestCase(unittest.TestCase):
     def test_chunks_materialized_list(self):
         dataset_refs = list(range(10))
